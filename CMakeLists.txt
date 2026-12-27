@@ -2,13 +2,15 @@ cmake_minimum_required(VERSION 3.22)
 
 # With Ninja, CMake takes the first compiler on PATH, which on Windows is often a MinGW
 # gcc that JUCE does not support. Asking for cl makes a missing Visual Studio environment
-# fail immediately. This has to come before project().
+# fail immediately. This, and the macOS version below, have to come before project().
 if(CMAKE_HOST_WIN32
         AND NOT DEFINED CMAKE_CXX_COMPILER AND NOT DEFINED ENV{CXX}
         AND NOT DEFINED CMAKE_C_COMPILER AND NOT DEFINED ENV{CC})
     set(CMAKE_C_COMPILER cl)
     set(CMAKE_CXX_COMPILER cl)
 endif()
+
+set(CMAKE_OSX_DEPLOYMENT_TARGET "13.0" CACHE STRING "Minimum macOS version")
 
 project(TuneNest VERSION 0.1.0 LANGUAGES C CXX)
 
@@ -95,10 +97,39 @@ endforeach()
 
 # Strict warnings go on our files only. JUCE's modules compile inside the plugin target, so
 # target-wide flags would apply to them too.
+# CI turns the option on. It is off otherwise, so that the new warnings of a newer compiler do
+# not stop anyone from building.
+option(TUNENEST_WARNINGS_AS_ERRORS "Fail the build on a warning in TuneNest's own code" OFF)
+
 if(MSVC)
-    set(TUNENEST_WARNING_FLAGS /W4)
+    set(TUNENEST_WARNING_FLAGS /W4 $<$<BOOL:${TUNENEST_WARNINGS_AS_ERRORS}>:/WX>)
 else()
-    set(TUNENEST_WARNING_FLAGS -Wall -Wextra)
+    set(TUNENEST_WARNING_FLAGS -Wall -Wextra $<$<BOOL:${TUNENEST_WARNINGS_AS_ERRORS}>:-Werror>)
 endif()
+
 set_source_files_properties(${TUNENEST_SOURCES} ${TUNENEST_TEST_SOURCES} PROPERTIES
     COMPILE_OPTIONS "${TUNENEST_WARNING_FLAGS}")
+
+# What a release contains. The licences ask for their texts to go along with the plugin.
+get_target_property(TUNENEST_BUNDLE TuneNest_VST3 JUCE_PLUGIN_ARTEFACT_FILE)
+install(DIRECTORY "${TUNENEST_BUNDLE}" DESTINATION . USE_SOURCE_PERMISSIONS COMPONENT TuneNest)
+install(FILES LICENSE DESTINATION . RENAME LICENSE.txt COMPONENT TuneNest)
+install(FILES THIRD-PARTY-NOTICES.txt DESTINATION . COMPONENT TuneNest)
+
+# The package target makes a ZIP in dist/. Only the component above goes in, as JUCE has
+# things of its own to install.
+if(WIN32)
+    set(TUNENEST_PLATFORM Windows)
+elseif(APPLE)
+    set(TUNENEST_PLATFORM macOS)
+else()
+    set(TUNENEST_PLATFORM ${CMAKE_SYSTEM_NAME})
+endif()
+
+set(CPACK_GENERATOR ZIP)
+set(CPACK_INSTALL_CMAKE_PROJECTS "${CMAKE_BINARY_DIR};TuneNest;TuneNest;/")
+set(CPACK_INCLUDE_TOPLEVEL_DIRECTORY OFF)
+set(CPACK_PACKAGE_DIRECTORY "${CMAKE_BINARY_DIR}")
+set(CPACK_OUTPUT_FILE_PREFIX "${CMAKE_SOURCE_DIR}/dist")
+set(CPACK_PACKAGE_FILE_NAME "TuneNest-VST3-${TUNENEST_PLATFORM}-${PROJECT_VERSION}")
+include(CPack)

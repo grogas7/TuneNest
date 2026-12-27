@@ -1,0 +1,93 @@
+name: Release
+
+# For a tag such as v0.1.0: builds and tests that version, and publishes it on GitHub with the
+# plugin for Windows. The one for macOS is added afterwards.
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    name: Version
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v6
+
+      # The plugin and the names of the ZIPs take theirs from CMakeLists.txt.
+      - name: Compare the tag with CMakeLists.txt
+        run: |
+          version=$(sed -nE 's/^project\(TuneNest VERSION ([0-9.]+).*/\1/p' CMakeLists.txt)
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::The tag is $GITHUB_REF_NAME, but CMakeLists.txt has version $version."
+            exit 1
+          fi
+
+  windows:
+    name: Build
+    needs: version
+    uses: ./.github/workflows/ci.yml
+    with:
+      platforms: '["windows-latest"]'
+
+  publish:
+    name: Publish
+    needs: windows
+    runs-on: ubuntu-latest
+
+    permissions:
+      contents: write   # To publish the release.
+
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: TuneNest-Windows
+          path: dist
+
+      # The licences want everyone who gets the plugin to be told where to find the source code
+      # of all of it, so the notes link to the JUCE that this version was built with.
+      - name: Write the notes
+        run: |
+          juce=$(sed -nE 's|.*/JUCE/archive/refs/tags/(.+)\.tar\.gz.*|\1|p' CMakeLists.txt)
+          test -n "$juce"
+          sed -e "s/@VERSION@/${GITHUB_REF_NAME#v}/g" -e "s/@JUCE@/$juce/g" .github/release-notes.md > notes.md
+
+      - name: Publish
+        run: gh release create "$GITHUB_REF_NAME" dist/*.zip --verify-tag --title "TuneNest ${GITHUB_REF_NAME#v}" --notes-file notes.md
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  # GitHub does not always have a Mac to build on. By now the release is out, so if none becomes
+  # free, or this fails, only the plugin for macOS is missing. To try again, use "Re-run failed
+  # jobs" on the page of the run.
+  macos:
+    name: Build
+    needs: publish
+    uses: ./.github/workflows/ci.yml
+    with:
+      platforms: '["macos-latest"]'
+
+  publish-macos:
+    name: Add macOS
+    needs: macos
+    runs-on: ubuntu-latest
+
+    permissions:
+      contents: write   # To add to the release.
+
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: TuneNest-macOS
+          path: dist
+
+      - name: Add to the release
+        run: gh release upload "$GITHUB_REF_NAME" dist/*.zip --clobber
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}

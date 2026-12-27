@@ -1,0 +1,96 @@
+name: CI
+
+# Builds, tests and packages the plugin. The release workflow uses this too, for one platform
+# at a time.
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  workflow_call:
+    inputs:
+      platforms:
+        description: The runners to build on, as a JSON list
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.os }}, ${{ matrix.preset }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+
+    strategy:
+      # One failing should not hide the results of the others.
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(inputs.platforms || '["windows-latest", "macos-latest"]') }}
+        preset: [debug, release]
+
+    steps:
+      - uses: actions/checkout@v6
+
+      # The presets use Ninja, which needs the compiler on the PATH. This passes on
+      # what a Visual Studio developer prompt would have set.
+      - name: Set up MSVC
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: |
+          for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath`) do set "VS=%%i"
+          call "%VS%\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
+          for %%v in (PATH INCLUDE LIB LIBPATH) do call echo %%v=%%%%v%%>>"%GITHUB_ENV%"
+
+      - name: Set up Ninja
+        if: runner.os == 'macOS'
+        run: command -v ninja || brew install ninja
+
+      # Downloads the pinned JUCE archive over HTTPS and checks its hash. What people download
+      # for macOS has to run on Intel processors too.
+      - name: Configure
+        run: >-
+          cmake --preset ${{ matrix.preset }} -D TUNENEST_WARNINGS_AS_ERRORS=ON
+          ${{ runner.os == 'macOS' && matrix.preset == 'release' && '-D "CMAKE_OSX_ARCHITECTURES=arm64;x86_64"' || '' }}
+
+      - name: Build
+        run: cmake --build --preset ${{ matrix.preset }}
+
+      - name: Test
+        run: ctest --preset ${{ matrix.preset }}
+
+      # There is no certificate yet, so this signature names nobody. JUCE signs the plugin too,
+      # but before the last file goes into it.
+      - name: Sign for no one in particular
+        if: runner.os == 'macOS' && matrix.preset == 'release'
+        run: codesign --force --sign - build/release/TuneNest_artefacts/Release/VST3/TuneNest.vst3
+
+      - name: ZIP
+        if: matrix.preset == 'release'
+        run: cmake --build --preset release --target package
+
+      - name: Check the ZIP for Windows
+        if: runner.os == 'Windows' && matrix.preset == 'release'
+        run: |
+          Expand-Archive dist/TuneNest-VST3-Windows-*.zip unpacked
+          foreach ($file in 'TuneNest.vst3/Contents/x86_64-win/TuneNest.vst3', 'TuneNest.vst3/Contents/Resources/moduleinfo.json', 'LICENSE.txt', 'THIRD-PARTY-NOTICES.txt') {
+            if (-not (Test-Path "unpacked/$file")) { throw "The ZIP does not have $file" }
+          }
+
+      - name: Check the ZIP for macOS
+        if: runner.os == 'macOS' && matrix.preset == 'release'
+        run: |
+          ditto -x -k dist/TuneNest-VST3-macOS-*.zip unpacked
+          test -s unpacked/LICENSE.txt
+          test -s unpacked/THIRD-PARTY-NOTICES.txt
+          codesign --verify --strict --verbose unpacked/TuneNest.vst3
+          lipo unpacked/TuneNest.vst3/Contents/MacOS/TuneNest -verify_arch arm64 x86_64
+
+      - name: Keep the ZIP
+        if: matrix.preset == 'release'
+        uses: actions/upload-artifact@v7
+        with:
+          name: TuneNest-${{ runner.os }}
+          path: dist/TuneNest-*.zip
+          if-no-files-found: error
+          retention-days: 14
