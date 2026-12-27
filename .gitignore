@@ -1,0 +1,24 @@
+# Build output (also holds the fetched dependencies, in build/*/_deps)
+build/
+out/
+CMakeUserPresets.json
+compile_commands.json
+
+# IDEs
+.vs/
+.vscode/
+.idea/
+.cache/
+*.user
+xcuserdata/
+
+# OS
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Claude Code, per-machine settings
+.claude/settings.local.json
+
+# Finished packages
+dist/
